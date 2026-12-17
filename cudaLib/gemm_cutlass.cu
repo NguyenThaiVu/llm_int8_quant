@@ -29,6 +29,9 @@
 #include "gemm_sigmoid.cu"
 #include "hadamard.cu"
 #include "quantization.cu"
+#include "gemm_conv1d.cu"
+#include "fuse_gemm_rmsnorm.cu"
+#include "gemm_swiglu.cu"
 
 using namespace torch::indexing;
 
@@ -233,14 +236,16 @@ std::tuple<torch::Tensor, torch::Tensor> func_silu_mul_int8(
     return silu_mul_int8_cuda(fc1, scale_fc1, fc2, scale_fc2, smooth_scale, use_warp_reduction);
 }
 
-torch::Tensor func_silu_mul_bf16(
-    torch::Tensor fc1, 
-    torch::Tensor fc2,
-    torch::Tensor smooth_scale
+std::tuple<torch::Tensor, torch::Tensor> func_swiglu_i8(
+    torch::Tensor x1,  // int8 - shape (M, D)
+    torch::Tensor s_x1, // float32 - shape (M, 1)
+    torch::Tensor x2,  // int8 - shape (M, D)
+    torch::Tensor s_x2,  // float32 - shape (M, 1)
+    torch::Tensor inv_smooth  // float32 - shape (D,)
 ) {
-    const at::cuda::OptionalCUDAGuard device_guard(fc1.device());
-    return silu_mul_bf16_cuda(fc1, fc2, smooth_scale);
+    return swiglu_i8_cuda(x1, s_x1, x2, s_x2, inv_smooth);
 }
+
 
 std::tuple<torch::Tensor, torch::Tensor> func_silu_int8(
     torch::Tensor x_int8,  // int8 - shape (M, D)
@@ -248,13 +253,6 @@ std::tuple<torch::Tensor, torch::Tensor> func_silu_int8(
 ) {
     const at::cuda::OptionalCUDAGuard device_guard(x_int8.device());
     return silu_int8_cuda(x_int8, scale_x);
-}
-
-torch::Tensor func_silu_bf16(
-    torch::Tensor x_bf16 // bf16 - shape (M, D)
-) {
-    const at::cuda::OptionalCUDAGuard device_guard(x_bf16.device());
-    return silu_bf16_cuda(x_bf16);
 }
 
 torch::Tensor func_w8a8_matmul(
@@ -365,6 +363,27 @@ std::tuple<torch::Tensor, torch::Tensor> func_quantize_i8_smooth_cuda(
     return quantize_row_int8_smooth_cuda(input, smooth_scale);
 }
 
+std::tuple<torch::Tensor,torch::Tensor> func_conv_i8(
+    torch::Tensor x, torch::Tensor scale_x, torch::Tensor weight,
+    torch::Tensor scale_w, bool fuse_silu=true,
+    c10::optional<torch::Tensor> history=c10::nullopt,
+    c10::optional<torch::Tensor> history_scale=c10::nullopt,
+    int64_t split_mode=-1
+) {
+    const at::cuda::OptionalCUDAGuard device_guard(x.device());
+    return conv1d_i8_cuda(x, scale_x, weight, scale_w,
+                fuse_silu, history, history_scale, split_mode);
+}
+
+std::tuple<torch::Tensor,torch::Tensor> func_fuse_gemm_rmsnorm(
+    torch::Tensor x, torch::Tensor weight,
+    torch::Tensor scale_x, torch::Tensor scale_w, 
+    torch::Tensor gamma, float eps=1e-6,
+    int64_t config=0
+) {
+    const at::cuda::OptionalCUDAGuard device_guard(x.device());
+    return fused_norm::fused(x, weight, scale_x, scale_w, gamma, eps, config);
+}
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("func_bf16_gemv",
@@ -431,10 +450,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
         &func_silu_mul_quant,
         "Apply SiLU to fc1 and multiply with fc2 (bf16), return quantized int8 output with per-row scale");
 
-    m.def("func_silu_mul_bf16",
-        &func_silu_mul_bf16,
-        "Apply SiLU to fc1 and multiply with fc2 (bf16), return bf16 output");
-
     m.def("func_silu_mul_int8",
         &func_silu_mul_int8,
         "Apply SiLU to fc1 and multiply with fc2 (both int8) with proper scaling, return int8 output with scale");
@@ -442,10 +457,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("func_silu_int8",
         &func_silu_int8,
         "Apply SiLU to int8 input with proper scaling, return int8 output with scale");
-
-    m.def("func_silu_bf16",
-        &func_silu_bf16,
-        "Apply SiLU to bf16 input, return bf16 output");
 
     m.def("func_w8a8o8_matmul",
         &func_w8a8o8_matmul,
@@ -486,4 +497,16 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("func_quantize_i8_smooth_cuda",
         &func_quantize_i8_smooth_cuda,
         "Quantize a BF16 matrix to INT8 with per-row smooth quantization");
+
+    m.def("func_conv_i8",
+        &func_conv_i8,
+        "1D convolution for int8 input and int8 weight, int8 output");
+
+    m.def("func_fuse_gemm_rmsnorm",
+        &func_fuse_gemm_rmsnorm,
+        "Fused GEMM + RMSNorm for int8 input and int8 weight, int8 output");
+
+    m.def("func_swiglu_i8",
+        &func_swiglu_i8,
+        "INT8 SwiGLU V1: factor scales outside element-wise computation");
 }

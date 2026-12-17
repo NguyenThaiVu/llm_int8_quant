@@ -35,6 +35,32 @@ def _(
     )
     return y, scale_y
 
+@torch.library.custom_op(
+    "int8_ops::softmax_int8",
+    mutates_args=(),
+    device_types="cuda",
+)
+def softmax_int8(
+    x: Tensor,
+    scale_x: Tensor,
+) -> tuple[Tensor, Tensor]:
+    return gemm_cutlass.func_softmax_int8(
+        x, scale_x
+    )
+
+@softmax_int8.register_fake
+def _(
+    x: Tensor,
+    scale_x: Tensor,
+) -> tuple[Tensor, Tensor]:
+    # Assuming the CUDA kernel returns:
+    # output: same shape as x, INT8
+    # scale: one FP32 scale per row
+    y = torch.empty(x.shape, device=x.device, dtype=torch.int8)
+    scale_y = torch.empty(
+        x.shape[:-1], device=x.device, dtype=torch.float32
+    )
+    return y, scale_y
 
 
 
@@ -89,6 +115,52 @@ def _(
     return y, scale_y
 
 
+@torch.library.custom_op(
+    "int8_ops::swiglu_i8",
+    mutates_args=(),
+    device_types="cuda",
+)
+def swiglu_i8(
+    x1: Tensor,
+    s_x1: Tensor,
+    x2: Tensor,
+    s_x2: Tensor,
+    inv_smooth: Tensor,
+) -> tuple[Tensor, Tensor]:
+
+    return gemm_cutlass.func_swiglu_i8(
+        x1,
+        s_x1,
+        x2,
+        s_x2,
+        inv_smooth,
+    )
+
+@swiglu_i8.register_fake
+def _(
+    x1: Tensor,
+    s_x1: Tensor,
+    x2: Tensor,
+    s_x2: Tensor,
+    inv_smooth: Tensor,
+) -> tuple[Tensor, Tensor]:
+
+    # Output INT8: same shape as x1
+    y = torch.empty(
+        x1.shape,
+        device=x1.device,
+        dtype=torch.int8,
+    )
+
+    # Output FP32 scale: one scale per row
+    scale_y = torch.empty(
+        x1.shape[:-1],
+        device=x1.device,
+        dtype=torch.float32,
+    )
+
+    return y, scale_y
+
 # ============================================================
 # Fused W8A8O8 GEMM
 # ============================================================
@@ -129,8 +201,42 @@ def _(x, weight, row_scale, col_scale):
         dtype=torch.int8,
     )
 
+@torch.library.custom_op(
+    "int8_ops::w8a8_matmul",
+    mutates_args=(),
+    device_types="cuda",
+)
+def w8a8_matmul(
+    x: Tensor,
+    weight: Tensor,
+    row_scale: Tensor,
+    col_scale: Tensor,
+) -> Tensor:
 
+    return gemm_cutlass.func_w8a8_matmul(
+        x,
+        weight,
+        row_scale,
+        col_scale,
+    )
 
+@w8a8_matmul.register_fake
+def _(x, weight, row_scale, col_scale):
+    assert x.ndim in (2, 3, 4)
+    assert weight.ndim in (2, 3, 4)
+    assert x.shape[-1] == weight.shape[-1]
+
+    batch_shape = torch.broadcast_shapes(
+        x.shape[:-2],
+        weight.shape[:-2]
+    )
+
+    return torch.empty(
+        (*batch_shape, x.shape[-2], weight.shape[-2]),
+        device=x.device,
+        dtype=torch.int8,
+    )
+    
 
 @torch.library.custom_op(
     "int8_ops::rmsnorm_quant",
@@ -425,3 +531,23 @@ def _(
         dtype=torch.float32,
     )
     return y, scale_y
+
+
+@torch.library.custom_op(
+    "int8_ops::conv1d_int8",
+    mutates_args=(),
+    device_types="cuda",
+)
+def conv1d_int8(
+    x: Tensor,
+    scale_x: Tensor,
+    weight: Tensor,
+    scale_w: Tensor,
+    fuse_silu: bool = True,
+) -> tuple[Tensor, Tensor]:
+
+    return gemm_cutlass.func_conv_i8(
+        x, scale_x, weight, scale_w, fuse_silu
+    )
+    
+    

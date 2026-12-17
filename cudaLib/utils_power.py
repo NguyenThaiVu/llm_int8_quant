@@ -78,49 +78,48 @@ class PowerSampler:
         return energy_j
     
     
-def measure_power(func, *args, n_iterations=1_000):
+def measure_power(func, *args, n_warmup=1_000, n_iterations=100_000):
     """
-    Measure the average power consumption of a function over a number of repetitions.
-
-    Parameters:
-    func (callable): The function to measure.
-    *args: Arguments to pass to the function.
-    n_iterations (int): Number of times to repeat the function call.
+    Measure GPU power, energy, and latency.
 
     Returns:
-    energy_per_op: Average energy consumed per operation in Joules.
+        energy_per_op: Average energy per operation in millijoules (mJ).
     """
+    if n_iterations <= 0:
+        raise ValueError("n_iterations must be positive")
+
     sampler = PowerSampler(interval=0.001)
 
-    # Warm-up
-    with torch.no_grad():
-        for _ in range(5):
-            func(*args)
-
-    torch.cuda.synchronize()
-    time.sleep(1)  # Allow power to stabilize
-    torch.cuda.empty_cache()
-    
-    sampler.start()
     start_time = torch.cuda.Event(enable_timing=True)
     end_time = torch.cuda.Event(enable_timing=True)
-    start_time.record()
-    
-    with torch.no_grad():
-        for _ in range(n_iterations):
-            func(*args)
 
-    torch.cuda.synchronize()
-    end_time.record()
-    sampler.stop()
-    
-    # Compute output
-    total_time = start_time.elapsed_time(end_time) / 1000.0  # Convert ms to seconds
+    with torch.no_grad():
+        # Warm-up
+        for _ in range(n_warmup):
+            func(*args)
+        torch.cuda.synchronize()
+
+        # Measurement
+        sampler.start()
+        try:
+            start_time.record()
+            for _ in range(n_iterations):
+                func(*args)
+
+            end_time.record()
+            end_time.synchronize()
+        finally:
+            sampler.stop()
+
+    # Compute metrics
+    total_time = start_time.elapsed_time(end_time) / 1000.0
+
     avg_power = sampler.average_power()
     total_energy = sampler.energy()
+
     energy_per_op = total_energy / n_iterations
     latency_per_op = total_time / n_iterations
-    
+
     print("\n" + "─" * 56)
     print("                 BENCHMARK RESULTS")
     print(f"  {'Iterations':<28} {n_iterations:>18,}")
@@ -131,6 +130,5 @@ def measure_power(func, *args, n_iterations=1_000):
     print(f"  {'Total energy':<28} {total_energy:>15.4f} J")
     print(f"  {'Energy / operation':<28} {energy_per_op * 1000:>15.4f} mJ")
     print("─" * 56 + "\n")
-    
-    energy_per_op_in_mJ = energy_per_op * 1000.0
-    return energy_per_op_in_mJ
+
+    return energy_per_op * 1000.0

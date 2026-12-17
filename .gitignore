@@ -13,3 +13,5 @@ llama/Llama-3.2-3B-Instruct
 
 build/
 */build/
+
+qwen35/models

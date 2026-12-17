@@ -3,6 +3,8 @@ import torch
 from torch import nn
 import gemm_cutlass
 from utils_quant import *
+from utils_power import measure_power
+import custom_ops
 
 
 class MaskedSoftmax(nn.Module):
@@ -19,7 +21,7 @@ class MaskedSoftmax(nn.Module):
 if __name__ == "__main__":
     
     d_type = torch.bfloat16
-    d = 2048
+    d = 8192
     
     X = torch.randn((d, d), dtype=d_type, device="cuda")
     mask = torch.triu(torch.ones(d, d, device="cuda", dtype=torch.bool), diagonal=1)
@@ -31,14 +33,18 @@ if __name__ == "__main__":
     
     torch_time = measure_time(masked_softmax, X, mask)
     print(f"Torch MaskedSoftmax time: {torch_time:.6f} ms")
+    measure_power(masked_softmax, X, mask)
     
     # 2. Custom MaskedSoftmax
     X_i8, scale_X = gemm_cutlass.func_quantize_i8(X)
     mask = torch.tril(torch.ones((d, d), dtype=torch.uint8, device="cuda"))
-    Y_i8, scale_Y = gemm_cutlass.func_softmax_lastdim_int8_masking(X_i8, scale_X, mask)
+    # Y_i8, scale_Y = gemm_cutlass.func_softmax_lastdim_int8_masking(X_i8, scale_X, mask)
+    Y_i8, scale_Y = custom_ops.softmax_lastdim_int8_masking(X_i8, scale_X, mask)
     
-    custom_time = measure_time(gemm_cutlass.func_softmax_lastdim_int8_masking, X_i8, scale_X, mask)
+    custom_time = measure_time(custom_ops.softmax_lastdim_int8_masking,\
+                        X_i8, scale_X, mask)
     print(f"Custom MaskedSoftmax time: {custom_time:.6f} ms\n")
+    measure_power(custom_ops.softmax_lastdim_int8_masking, X_i8, scale_X, mask)
     
     Y_deq = Y_i8.to(torch.float32) * scale_Y.unsqueeze(-1)
     

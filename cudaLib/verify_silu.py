@@ -1,96 +1,47 @@
 import os 
-os.environ["CUDA_VISIBLE_DEVICES"] = "0"
-import torch 
+import torch
 from torch import nn
+
+import gemm_cutlass
+
 from utils_quant import *
-import custom_ops
+from utils_power import measure_power
 
 class SiLU(nn.Module):
-    def __init__(self):
-        super().__init__()
-
-    def forward(self, x1, x2, smooth_scale=None):
-        y = torch.nn.functional.silu(x1) * x2
-        if smooth_scale is not None:
-            y = y / smooth_scale
-        return y
+    def forward(self, x):
+        return torch.nn.functional.silu(x)
     
-    
-def quantize_i8_torch(x, smooth_alpha=None):
-    x = x.float()
-
-    if smooth_alpha is not None:
-        x = x / smooth_alpha
-
-    scale = x.abs().amax(dim=-1, keepdim=True)
-    scale = (scale / 127.0).clamp_min(1e-8)
-
-    x_q = torch.round(x / scale)
-    x_q = x_q.clamp(-127, 127).to(torch.int8)
-
-    return x_q, scale.squeeze(-1)
-
-quantize_i8_compiled = torch.compile(quantize_i8_torch)
-    
-    
-class I8_SiLU(nn.Module):
-    def __init__(self):
-        super().__init__()
-
-    def forward(self, x1_i8, scale_x1, x2_i8, scale_x2, smooth_scale=None):
-        x1 = x1_i8.to(torch.float32) * scale_x1.unsqueeze(-1)
-        x2 = x2_i8.to(torch.float32) * scale_x2.unsqueeze(-1)
-        y = torch.nn.functional.silu(x1) * x2
-        if smooth_scale is not None:
-            y = y / smooth_scale
-        y_i8, scale_y = quantize_i8_compiled(y)
-        return y_i8, scale_y
-
-
 if __name__ == "__main__":
     
     d_type = torch.bfloat16
-    d =  4096
+    device = "cuda"
+    L = 2048
+    d = 4096 * 3
     
-    X1 = torch.randn((d, d), dtype=d_type, device="cuda")
-    X2 = torch.randn((d, d), dtype=d_type, device="cuda")
-    smooth_scale = torch.ones((d), dtype=torch.float32, device="cuda")
+    X = torch.randn(L, d, device=device, dtype=d_type)
     
-    # 1. Torch SiLU
-    silu_func = SiLU().to(device="cuda", dtype=d_type)
-    silu_func = torch.compile(silu_func)
+    # 1. bf16 torch silu
+    silu_layer = SiLU().to(device=device, dtype=d_type)
+    silu_layer = torch.compile(silu_layer)
     
-    Y = silu_func(X1, X2, smooth_scale) 
+    torch_time = measure_time(silu_layer, X)
+    print(f"torch silu time: {torch_time:.6f} ms")
+    measure_power(silu_layer, X)
     
-    silu_time = measure_time(silu_func, X1, X2, smooth_scale)
-    print(f"PyTorch SiLU time: {silu_time:.6f} ms")
+    # 2. Out int8 silu
+    x_i8, scale_x = quantize_row_int8_symmetric_nd(X)
     
-    # 2. Our SiLU
-    x1_i8, scale_x1 = quantize_row_int8_symmetric_nd(X1)
-    x2_i8, scale_x2 = quantize_row_int8_symmetric_nd(X2)
+    our_time = measure_time(gemm_cutlass.func_silu_int8, x_i8, scale_x)
+    print(f"our int8 silu time: {our_time:.6f} ms")
+    measure_power(gemm_cutlass.func_silu_int8, x_i8, scale_x)
     
-    y_i8, scale_y = custom_ops.silu_mul_int8(x1_i8, scale_x1, x2_i8, scale_x2, smooth_scale, True)
-        
-    our_silu_time_compile = measure_time(custom_ops.silu_mul_int8, x1_i8, scale_x1,\
-        x2_i8, scale_x2, smooth_scale, True)
-    print(f"Our SiLU with compile time: {our_silu_time_compile:.6f} ms")
-    
-    # 3. Compare results
+    # Check correctness
+    y_torch = silu_layer(X)
+    y_i8, scale_y = gemm_cutlass.func_silu_int8(x_i8, scale_x)
     y_deq = y_i8.to(torch.float32) * scale_y.unsqueeze(-1)
-    max_diff = torch.max(torch.abs(Y - y_deq))
+    
+    max_diff = torch.max(torch.abs(y_torch - y_deq)).item()
     print(f"Max difference: {max_diff:.6f}")
-    mse = torch.mean(torch.abs(Y - y_deq) / (torch.abs(Y) + 1e-6))
-    print(f"Mean relative error: {mse:.6f}")
-    
-    print(f"Y: {Y[:5, :5]}")
-    print(f"Y_deq: {y_deq[:5, :5]}")
-    
-    # 3. Torch int8 SiLU
-    i8_silu_func = I8_SiLU().to(device="cuda", dtype=d_type)
-    i8_silu_func = torch.compile(i8_silu_func, fullgraph=True)
-    
-    Y_i8, scale_Y_i8 = i8_silu_func(x1_i8, scale_x1, x2_i8, scale_x2, smooth_scale)
-    torch_compile_i8_silu_time = measure_time(i8_silu_func, x1_i8, scale_x1, x2_i8, scale_x2, smooth_scale)
-    print(f"Torch compile int8 SiLU time: {torch_compile_i8_silu_time:.6f} ms")
-    
+    mse = torch.mean((y_torch - y_deq) ** 2).item()
+    print(f"MSE: {mse:.6f}")
     

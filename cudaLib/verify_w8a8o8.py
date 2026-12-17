@@ -9,7 +9,7 @@ if __name__ == "__main__":
     d_type = torch.bfloat16
     device = torch.device("cuda:0")
     # M, N, K = 2048, 2048, 2048
-    M, N, K = 2048, 5120, 8192
+    M, N, K = 2048, 4096, 4096
 
     # ========================================================
     # 1. Initialize weights (fixed for calibration and inference)
