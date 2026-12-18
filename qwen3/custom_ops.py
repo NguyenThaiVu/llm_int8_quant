@@ -462,20 +462,23 @@ def _(
 
 @torch.library.custom_op(
     "int8_ops::rope_int8",
-    mutates_args=(),
-    device_types="cuda",
+    mutates_args=()
 )
 def rope_int8(
-    x: Tensor,
-    scale_x: Tensor,
-    cos: Tensor,
-    scale_cos: Tensor,
-    sin: Tensor,
-    scale_sin: Tensor,
-    return_bf16: bool = False,
-) -> tuple[Tensor, Tensor]:
+    x: torch.Tensor,
+    scale_x: torch.Tensor,
+    cos: torch.Tensor,
+    scale_cos: float,
+    sin: torch.Tensor,
+    scale_sin: float,
+    return_bf16: bool = False
+) -> tuple[torch.Tensor, torch.Tensor]:
+
     return gemm_cutlass.func_apply_rope_int8(
-        x, scale_x, cos, scale_cos, sin, scale_sin, return_bf16
+        x, scale_x,
+        cos, scale_cos,
+        sin, scale_sin,
+        return_bf16
     )
 
 
@@ -484,9 +487,9 @@ def _(
     x: Tensor,
     scale_x: Tensor,
     cos: Tensor,
-    scale_cos: Tensor,
+    scale_cos: float,
     sin: Tensor,
-    scale_sin: Tensor,
+    scale_sin: float,
     return_bf16: bool = False,
 ) -> tuple[Tensor, Tensor]:
     y = torch.empty(
@@ -499,7 +502,6 @@ def _(
         device=x.device,
         dtype=torch.float32,
     )
-    # With return_bf16=True the real CUDA kernel writes scale_y == 1.
     return y, scale_y
 
 

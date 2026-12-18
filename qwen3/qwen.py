@@ -1,4 +1,5 @@
 import os
+import time
 from pathlib import Path
 import torch
 import torch.nn as nn
@@ -21,12 +22,12 @@ USE_INSTRUCT_MODEL = False
 if (USE_BASE_MODEL + USE_REASONING_MODEL + USE_INSTRUCT_MODEL) != 1:
     raise AttributeError("Only one of the options above can be True.")
 
-CHOOSE_MODEL = "4B"  # Options: "4B", "8B", "14B"
+CHOOSE_MODEL = "8B"  # Options: "4B", "8B", "14B"
 MAX_NEW_TOKENS = PPL_CONTEXT_TOKENS = 2048  # Options: 2048, 4096, 8192
 EVALUATION_DATASET = "wikitext-103"  # Options: "wikitext-2", "wikitext-103"
 PPL_STRIDE = PPL_CONTEXT_TOKENS // 2
 
-USE_FLASH_ATTENTION = False  # Options: True, False
+USE_FLASH_ATTENTION = True  # Options: True, False
 USE_COMPILE = True  # Options: True, False
 print(f"[INFO] Using model: Qwen3-{CHOOSE_MODEL}. With Context size: {PPL_CONTEXT_TOKENS}.\
     Compile: {USE_COMPILE}. Flash attention: {USE_FLASH_ATTENTION}.\n")
@@ -196,8 +197,23 @@ if __name__ == "__main__":
             out_ids = model(input_ids)
     print(prof.key_averages().table(sort_by="self_cuda_time_total", row_limit=30))
     
-    # Measure power consumption
-    measure_power(model, input_ids, n_iterations=200)
+    for _ in range(10):
+        with torch.no_grad():
+            out_ids = model(input_ids)
+    torch.cuda.synchronize()
+    
+    n_iter = 100
+    start_time = time.perf_counter()
+    for _ in range(n_iter):
+        with torch.no_grad():
+            out_ids = model(input_ids)
+    torch.cuda.synchronize()
+    end_time = time.perf_counter()
+    avg_time = (end_time - start_time) / n_iter
+    print(f"[INFO] Average inference time: {avg_time:.6f} seconds")
+    
+    measure_power(model, input_ids, n_warmup=10, n_iterations=n_iter)
+    
     
     # # ================================================================
     # # 4. Perplexity evaluation on Wikitext-103

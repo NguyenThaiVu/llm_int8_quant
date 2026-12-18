@@ -78,7 +78,7 @@ class PowerSampler:
         return energy_j
     
     
-def measure_power(func, *args, n_warmup=1_000, n_iterations=100_000, unit='J'):
+def measure_power(func, *args, n_warmup=1_000, n_iterations=100_000):
     """
     Measure GPU power, energy, and latency.
 
@@ -97,15 +97,12 @@ def measure_power(func, *args, n_warmup=1_000, n_iterations=100_000, unit='J'):
         # Warm-up
         for _ in range(n_warmup):
             func(*args)
-
         torch.cuda.synchronize()
 
         # Measurement
         sampler.start()
-
         try:
             start_time.record()
-
             for _ in range(n_iterations):
                 func(*args)
 
@@ -131,10 +128,7 @@ def measure_power(func, *args, n_warmup=1_000, n_iterations=100_000, unit='J'):
     print(f"  {'Latency / operation':<28} {latency_per_op * 1000:>15.4f} ms")
     print(f"  {'Average power':<28} {avg_power:>15.2f} W")
     print(f"  {'Total energy':<28} {total_energy:>15.4f} J")
-    if unit == 'J':
-        print(f"  {'Energy / operation':<28} {energy_per_op:>15.4f} J")
-    elif unit == 'mJ':
-        print(f"  {'Energy / operation':<28} {energy_per_op * 1000:>15.4f} mJ")
+    print(f"  {'Energy / operation':<28} {energy_per_op * 1000:>15.4f} mJ")
     print("─" * 56 + "\n")
 
-    return energy_per_op
+    return energy_per_op * 1000.0

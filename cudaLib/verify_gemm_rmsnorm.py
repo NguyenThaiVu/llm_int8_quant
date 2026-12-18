@@ -77,16 +77,16 @@ if __name__ == "__main__":
     print(f"Int8 GEMM + RMSNorm time: {int8_time:.6f} ms")
     measure_power(int8_gemm_rmsnorm, X_i8, scale_X, W_i8, scale_W, n_iterations=10_000)
     
-    # 2.1. Int8 GEMM
-    print("\n[INFO] Profile Int8 GEMM only...")
-    measure_power(custom_ops.w8a8_matmul, X_i8, W_i8, scale_X, scale_W, n_iterations=10_000)
+    # # 2.1. Int8 GEMM
+    # print("\n[INFO] Profile Int8 GEMM only...")
+    # measure_power(custom_ops.w8a8_matmul, X_i8, W_i8, scale_X, scale_W, n_iterations=10_000)
     
-    # 2.2. BF16 RMSNorm
-    print("\n[INFO] Profile BF16 RMSNorm only...")
-    Y_deq = custom_ops.w8a8_matmul(X_i8, W_i8, scale_X, scale_W)
-    torch_rmsnorm = nn.RMSNorm(d, eps=1e-6).to(device=device, dtype=dtype)
-    torch_rmsnorm = torch.compile(torch_rmsnorm)
-    measure_power(torch_rmsnorm, Y_deq, n_iterations=10_000)
+    # # 2.2. BF16 RMSNorm
+    # print("\n[INFO] Profile BF16 RMSNorm only...")
+    # Y_deq = custom_ops.w8a8_matmul(X_i8, W_i8, scale_X, scale_W)
+    # torch_rmsnorm = nn.RMSNorm(d, eps=1e-6).to(device=device, dtype=dtype)
+    # torch_rmsnorm = torch.compile(torch_rmsnorm)
+    # measure_power(torch_rmsnorm, Y_deq, n_iterations=10_000)
 
     # 3. Our Fused GEMM + RMSNorm
     gamma = gemm_rmsnorm.rmsnorm.weight.float().contiguous()
@@ -100,6 +100,9 @@ if __name__ == "__main__":
         Y_i8.reshape(L, n_head, head_dim).float()
         * scale_Y.reshape(L, n_head, 1)
     ).reshape(L, d)
+    
+    print(f"[DEBUG] Shape of Y_i8: {Y_i8.shape}")
+    print(f"[DEBUG] Shape of scale_Y: {scale_Y.shape}")
     
     max_diff = (Y_torch - Y_deq).abs().max()
     print(f"Max difference between Torch and fused GEMM + RMSNorm: {max_diff:.6f}")
